@@ -10,6 +10,12 @@ data/*.db
 data/*.db-shm
 data/*.db-wal
 
+# Reliquats FUSE (fichier encore ouvert au moment de la suppression)
+data/.fuse_hidden*
+
+# Uploads utilisateurs — volume Railway ou dev local, jamais client/assets/images
+data/uploads/
+
 # Fichiers système
 .DS_Store
 Thumbs.db

@@ -6,7 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Commandes — Admin Tout en Aiguilles</title>
   <link rel="stylesheet" href="/assets/css/style.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+  <script src="/assets/js/admin-xlsx.js"></script>
 </head>
 <body>
 <div id="admin-guard" style="display:none;position:fixed;inset:0;background:var(--cream);z-index:9999;align-items:center;justify-content:center">
@@ -189,7 +190,7 @@ function resetDateFilter() {
   applyFilters();
 }
 
-function exportOrdersXLS() {
+async function exportOrdersXLS() {
   const search = (document.getElementById('order-search')?.value || '').trim().toLowerCase();
   const from = document.getElementById('order-date-from')?.value;
   const to   = document.getElementById('order-date-to')?.value;
@@ -214,12 +215,22 @@ function exportOrdersXLS() {
     'N° suivi': o.tracking_number || '',
     'Date': o.created_at ? new Date(o.created_at).toLocaleDateString('fr-FR') : '',
   }));
-  const ws = XLSX.utils.json_to_sheet(rows);
-  ws['!cols'] = [{wch:6},{wch:20},{wch:26},{wch:9},{wch:10},{wch:12},{wch:16},{wch:16},{wch:14}];
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Commandes');
-  XLSX.writeFile(wb, `commandes_${new Date().toISOString().split('T')[0]}.xlsx`);
-  Toast.show(`📤 ${list.length} commande(s) exportée(s)`, 'success');
+  try {
+    await downloadXlsx(`commandes_${new Date().toISOString().split('T')[0]}.xlsx`, 'Commandes', [
+      { header: 'N°', key: 'N°', width: 6 },
+      { header: 'Client', key: 'Client', width: 20 },
+      { header: 'Email', key: 'Email', width: 26 },
+      { header: 'Articles', key: 'Articles', width: 9 },
+      { header: 'Total (€)', key: 'Total (€)', width: 10 },
+      { header: 'Statut', key: 'Statut', width: 12 },
+      { header: 'Livraison', key: 'Livraison', width: 16 },
+      { header: 'N° suivi', key: 'N° suivi', width: 16 },
+      { header: 'Date', key: 'Date', width: 14 },
+    ], rows);
+    Toast.show(`📤 ${list.length} commande(s) exportée(s)`, 'success');
+  } catch (e) {
+    Toast.show('Export Excel impossible', 'error');
+  }
 }
 
 function renderOrders(orders) {

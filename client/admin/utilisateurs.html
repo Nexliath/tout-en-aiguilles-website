@@ -6,7 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Utilisateurs — Admin Tout en Aiguilles</title>
   <link rel="stylesheet" href="/assets/css/style.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+  <script src="/assets/js/admin-xlsx.js"></script>
   <style>
     .sort-btn {
       background: none; border: 1px solid var(--border); border-radius: 6px;
@@ -402,7 +403,7 @@ document.querySelectorAll('.sort-btn').forEach(btn => {
 });
 
 // ─── Export XLS ──────────────────────────────────────────────
-function exportXLS() {
+async function exportXLS() {
   // Récupérer la liste courante filtrée/triée (même état que le tableau)
   const q = document.getElementById('search-input').value.toLowerCase();
   let list = allUsers.filter(u => {
@@ -431,20 +432,25 @@ function exportXLS() {
     'Date inscription': u.created_at ? new Date(u.created_at).toLocaleDateString('fr-FR') : '',
   }));
 
-  const ws   = XLSX.utils.json_to_sheet(rows);
-  // Largeurs colonnes
-  ws['!cols'] = [
-    {wch:6},{wch:14},{wch:16},{wch:16},{wch:30},
-    {wch:16},{wch:14},{wch:12},{wch:18}
-  ];
-  const wb   = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Utilisateurs');
-
   const date = new Date().toISOString().split('T')[0];
   const role  = filterRole  ? `_${filterRole}s`  : '';
   const email = filterEmail === '1' ? '_vérifiés' : filterEmail === '0' ? '_en-attente' : '';
-  XLSX.writeFile(wb, `utilisateurs${role}${email}_${date}.xlsx`);
-  Toast.show(`📥 ${list.length} utilisateur(s) exporté(s)`, 'success');
+  try {
+    await downloadXlsx(`utilisateurs${role}${email}_${date}.xlsx`, 'Utilisateurs', [
+      { header: 'ID', key: 'ID', width: 6 },
+      { header: 'Prénom', key: 'Prénom', width: 14 },
+      { header: 'Nom', key: 'Nom', width: 16 },
+      { header: 'Pseudo', key: 'Pseudo', width: 16 },
+      { header: 'Email', key: 'Email', width: 30 },
+      { header: 'Rôle', key: 'Rôle', width: 16 },
+      { header: 'Email vérifié', key: 'Email vérifié', width: 14 },
+      { header: 'MFA activé', key: 'MFA activé', width: 12 },
+      { header: 'Date inscription', key: 'Date inscription', width: 18 },
+    ], rows);
+    Toast.show(`📥 ${list.length} utilisateur(s) exporté(s)`, 'success');
+  } catch (e) {
+    Toast.show('Export Excel impossible', 'error');
+  }
 }
 </script>
 <script src="/assets/js/admin-guard.js"></script>

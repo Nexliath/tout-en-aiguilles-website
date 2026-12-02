@@ -1,12 +1,10 @@
 const express = require('express');
 const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
 const crypto = require('crypto');
 const db = require('../db/database');
 const { requireAdmin } = require('../middleware/auth');
 const { logActivity } = require('../utils/activityLog');
-const { processAndSaveImage } = require('../utils/imageProcess');
+const { saveUploadedImage } = require('../utils/imageUpload');
 const { asyncRoute } = require('../middleware/asyncRoute');
 const router = express.Router();
 const BASE = () => process.env.BASE_URL || 'https://tout-en-aiguilles.com';
@@ -36,13 +34,12 @@ function safeTokenEqual(a, b) {
   } catch { return false; }
 }
 
-// Upload d'images pour le contenu de newsletter — en mémoire : redimensionnées
-// et compressées (sharp) avant écriture sur disque, voir saveNewsletterImage().
-const NL_IMG_DIR = path.join(__dirname, '../../client/assets/images/newsletter');
+// Upload d'images pour le contenu de newsletter — sharp, puis Cloudinary ou
+// volume persistant (jamais client/assets/images).
 const nlUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 } });
 async function saveNewsletterImage(file) {
-  const name = await processAndSaveImage(file.buffer, NL_IMG_DIR, `nl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-  return `/assets/images/newsletter/${name}`;
+  const base = `nl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  return saveUploadedImage(file, 'newsletter', base);
 }
 
 // S'assurer que la table existe (sécurité si migration pas encore jouée)
