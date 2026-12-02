@@ -258,7 +258,7 @@
         <p style="margin-bottom:16px">Passionnée de crochet depuis toute petite, j'ai transformé ma passion en créations artisanales pour partager un peu de douceur et d'originalité.</p>
         <p style="margin-bottom:16px">Ma maman me rejoint pour la partie couture — ensemble, nous créons des sorties de bain, tote bags et accessoires qui accompagnent le quotidien avec style et praticité.</p>
         <p style="margin-bottom:28px">Chaque article est fait main, dans notre petit atelier familial, avec les meilleurs matériaux. Les commandes personnalisées sont les bienvenues !</p>
-        <div style="display:flex;gap:12px">
+        <div class="about-actions">
           <a href="/boutique.html" class="btn btn-primary">Découvrir nos créations</a>
           <a href="https://www.instagram.com/tout.en.aiguilles/" target="_blank" class="btn btn-secondary">Suivre sur Instagram</a>
         </div>
@@ -359,7 +359,7 @@
         </div>
         <div class="form-group"><label class="form-label">Message</label><textarea class="form-textarea" id="contact-msg" placeholder="Bonjour, je souhaiterais commander un doudou personnalisé…"></textarea></div>
         <!-- Anti-bot -->
-        <input type="text" name="website" class="hp-field" autocomplete="off" tabindex="-1">
+        <input type="text" name="website" class="hp-field" autocomplete="off" tabindex="-1" aria-hidden="true">
         <input type="hidden" id="contact-time" value="">
         <button class="btn btn-primary btn-block" onclick="sendContact()">Envoyer le message 🌸</button>
       </div>
