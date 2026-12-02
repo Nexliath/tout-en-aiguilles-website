@@ -11,14 +11,15 @@ const db = require('../db/database');
 const { requireAuth } = require('../middleware/auth');
 const { asyncRoute } = require('../middleware/asyncRoute');
 const { sendVerificationEmail, sendEmailChangeConfirmation, sendPasswordResetEmail } = require('../utils/email');
+const { validateRegister } = require('../utils/customerInput');
 const { processImageToBuffer } = require('../utils/imageProcess');
 
 // Railway ne définit pas NODE_ENV automatiquement — s'y fier seul pour le
 // flag Secure du cookie de session admin le désactiverait silencieusement
 // en production (cookie envoyable en clair). RAILWAY_ENVIRONMENT est lui
-// bien défini par la plateforme (même logique déjà utilisée dans index.js
-// pour l'avertissement JWT_SECRET/ADMIN_PATH par défaut).
-const IS_PRODUCTION = process.env.NODE_ENV === 'production' || !!process.env.RAILWAY_ENVIRONMENT;
+// bien défini par la plateforme (même critère que server/utils/secrets.js).
+const { isProduction, getJwtSecret } = require('../utils/secrets');
+const IS_PRODUCTION = isProduction();
 
 // ─── Config upload avatar — stockage mémoire → base64 en DB ──
 // (évite la perte des fichiers à chaque redéploiement Railway)
@@ -32,7 +33,7 @@ const uploadAvatar = multer({
 });
 
 const router = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'toutenaiguilles_secret_dev_key_2024';
+const JWT_SECRET = getJwtSecret();
 const BASE_URL = process.env.BASE_URL || 'http://localhost:3000';
 
 function generateToken() {
@@ -149,14 +150,12 @@ function issueSession(user, res) {
 
 // ─── POST /api/auth/register ────────────────────────────────
 router.post('/register', (req, res) => {
-  const { email, password, first_name, last_name, username } = req.body;
-
-  if (!email || !password || !first_name || !last_name)
-    return res.status(400).json({ error: 'Tous les champs sont requis' });
-  if (password.length < 8)
-    return res.status(400).json({ error: 'Le mot de passe doit faire au moins 8 caractères' });
-  if (!/[A-Z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password))
-    return res.status(400).json({ error: 'Le mot de passe doit contenir au moins une majuscule, un chiffre et un caractère spécial' });
+  let email, password, first_name, last_name, usernameClean;
+  try {
+    ({ email, password, first_name, last_name, username: usernameClean } = validateRegister(req.body || {}));
+  } catch (e) {
+    return res.status(e.statusCode || 400).json({ error: e.message });
+  }
 
   const existing = db.prepare('SELECT id, email_verified FROM users WHERE email = ?').get(email);
 
@@ -174,7 +173,6 @@ router.post('/register', (req, res) => {
   }
 
   // Vérifier unicité du pseudo si fourni
-  const usernameClean = username?.trim() || null;
   if (usernameClean) {
     const existingUsername = db.prepare('SELECT id FROM users WHERE username = ?').get(usernameClean);
     if (existingUsername) return res.status(409).json({ error: 'Ce pseudo est déjà utilisé' });

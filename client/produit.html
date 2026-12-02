@@ -522,8 +522,8 @@ function renderProduct(p) {
 
   // Stock badge
   const stockEl = document.getElementById('prod-stock');
-  if (p.stock > 0) {
-    stockEl.innerHTML = `<span style="background:var(--sage-pale);color:var(--sage-dark);padding:4px 12px;border-radius:20px;font-size:.8rem;font-weight:700">✓ En stock (${p.stock} dispo.)</span>`;
+  if (Number(p.stock) > 0) {
+    stockEl.innerHTML = `<span style="background:var(--sage-pale);color:var(--sage-dark);padding:4px 12px;border-radius:20px;font-size:.8rem;font-weight:700">✓ En stock (${Number(p.stock)} dispo.)</span>`;
   } else {
     stockEl.innerHTML = `<span style="background:#F8D7DA;color:#721C24;padding:4px 12px;border-radius:20px;font-size:.8rem;font-weight:700">Rupture de stock</span>`;
     document.getElementById('add-cart-btn').disabled = true;
@@ -536,7 +536,7 @@ function renderProduct(p) {
   // Tags
   const tags = p.tags || [];
   document.getElementById('prod-tags').innerHTML = tags.map(t =>
-    `<span style="background:var(--cream-dark);padding:4px 12px;border-radius:20px;font-size:.78rem;color:var(--text-light)">${t}</span>`
+    `<span style="background:var(--cream-dark);padding:4px 12px;border-radius:20px;font-size:.78rem;color:var(--text-light)">${escapeHtml(t)}</span>`
   ).join('');
 
   // Gallery
@@ -545,25 +545,10 @@ function renderProduct(p) {
   const mainEl = document.getElementById('main-img');
 
   if (images.length > 0) {
-    // Desktop thumbnails
-    thumbsEl.innerHTML = images.map((img, i) => `
-      <div class="gallery-thumb ${i === 0 ? 'active' : ''}" onclick="setMainImg('${img}', this)">
-        <img src="${img}" alt="${(p.name || 'Produit').replace(/"/g, '&quot;')} — photo ${i + 1}" loading="lazy" onerror="this.parentElement.innerHTML='🧶'">
-      </div>`).join('');
-
-    // Carousel slides
-    const slides = images.map((img, i) => `
-      <div class="gallery-slide">
-        <img src="${img}" alt="${p.name}" loading="${i === 0 ? 'eager' : 'lazy'}" onerror="this.parentElement.innerHTML='🧶'">
-      </div>`).join('');
-
-    // Dot indicators (only if multiple images)
-    const dots = images.length > 1 ? `
-      <div class="gallery-dots" id="gallery-dots">
-        ${images.map((_, i) => `<button class="gallery-dot${i === 0 ? ' active' : ''}" onclick="goToSlide(${i})" aria-label="Photo ${i + 1}"></button>`).join('')}
-      </div>` : '';
-
-    mainEl.innerHTML = `<div class="gallery-carousel" id="gallery-carousel">${slides}</div>${dots}`;
+    const gallery = galleryMarkup(images, p.name);
+    thumbsEl.innerHTML = gallery.thumbs;
+    mainEl.innerHTML = gallery.main;
+    bindGalleryThumbs(thumbsEl);
     initGalleryCarousel();
   } else {
     thumbsEl.innerHTML = `<div class="gallery-thumb active">🧶</div>`;
@@ -602,6 +587,36 @@ function initGalleryCarousel() {
       document.querySelectorAll('.gallery-thumb').forEach((t, i) => t.classList.toggle('active', i === idx));
     }, 60);
   }, { passive: true });
+}
+
+function galleryMarkup(images, name) {
+  const safeName = escapeHtml(name || 'Produit');
+  const thumbs = images.map((img, i) => {
+    const src = escapeHtml(safeUrl(img));
+    return `
+      <div class="gallery-thumb ${i === 0 ? 'active' : ''}" data-idx="${i}">
+        ${src ? `<img src="${src}" alt="${safeName} — photo ${i + 1}" loading="lazy">` : '🧶'}
+      </div>`;
+  }).join('');
+  const slides = images.map((img, i) => {
+    const src = escapeHtml(safeUrl(img));
+    return `
+      <div class="gallery-slide">
+        ${src ? `<img src="${src}" alt="${safeName}" loading="${i === 0 ? 'eager' : 'lazy'}">` : '<span>🧶</span>'}
+      </div>`;
+  }).join('');
+  const dots = images.length > 1 ? `
+    <div class="gallery-dots" id="gallery-dots">
+      ${images.map((_, i) => `<button type="button" class="gallery-dot${i === 0 ? ' active' : ''}" onclick="goToSlide(${i})" aria-label="Photo ${i + 1}"></button>`).join('')}
+    </div>` : '';
+  return { thumbs, main: `<div class="gallery-carousel" id="gallery-carousel">${slides}</div>${dots}` };
+}
+
+function bindGalleryThumbs(root) {
+  if (!root) return;
+  root.querySelectorAll('.gallery-thumb').forEach(el => {
+    el.addEventListener('click', () => goToSlide(Number(el.dataset.idx) || 0));
+  });
 }
 
 function setMainImg(src, thumb) {
@@ -661,18 +676,22 @@ async function loadRelatedArticles(product) {
     const box = document.getElementById('related-articles-section');
     const grid = document.getElementById('related-articles-grid');
     if (!articles.length) { box.style.display = 'none'; return; }
-    grid.innerHTML = articles.map(a => `
-      <div class="card news-card" onclick="window.location='/actualites.html?slug=${a.slug}'">
+    grid.innerHTML = articles.map(a => {
+      const cover = escapeHtml(safeUrl(a.cover_image));
+      const slug = encodeURIComponent(a.slug || '');
+      return `
+      <div class="card news-card" onclick="window.location='/actualites.html?slug=${slug}'">
         <div class="news-card-img">
-          ${a.cover_image ? `<img src="${a.cover_image}" alt="${a.title}" loading="lazy" onerror="this.parentElement.innerHTML='🌸'">` : '🌸'}
+          ${cover ? `<img src="${cover}" alt="${escapeHtml(a.title)}" loading="lazy">` : '🌸'}
         </div>
         <div class="news-card-body">
           <div class="news-card-date">${formatDate(a.created_at)}</div>
-          <div class="news-card-title">${a.title}</div>
-          <p class="news-card-excerpt">${a.excerpt || ''}</p>
+          <div class="news-card-title">${escapeHtml(a.title)}</div>
+          <p class="news-card-excerpt">${escapeHtml(a.excerpt || '')}</p>
           <span class="btn btn-secondary btn-sm" style="margin-top:12px">Lire l'article →</span>
         </div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
     box.style.display = '';
   } catch { /* pas bloquant */ }
 }
@@ -727,9 +746,10 @@ function renderPhotoPreviews() {
   if (!area) return;
   area.innerHTML = selectedPhotos.map((f, i) => {
     const url = URL.createObjectURL(f);
+    const src = String(url || '').startsWith('blob:') ? escapeHtml(url) : escapeHtml(safeUrl(url));
     return `<div style="position:relative;display:inline-block">
-      <img src="${url}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;border:2px solid var(--border)">
-      <button type="button" class="photo-thumb-remove" onclick="removePhoto(${i})">✕</button>
+      ${src ? `<img src="${src}" style="width:72px;height:72px;object-fit:cover;border-radius:8px;border:2px solid var(--border)" alt="">` : ''}
+      <button type="button" class="photo-thumb-remove" onclick="removePhoto(${Number(i)})">✕</button>
     </div>`;
   }).join('');
   // Masquer le bouton quand 3 photos atteintes
@@ -739,10 +759,16 @@ function renderPhotoPreviews() {
 
 // Lightbox simple
 function openLightbox(src) {
+  const safe = (typeof src === 'string' && src.startsWith('blob:')) ? src : safeUrl(src);
+  if (!safe) return;
   const lb = document.createElement('div');
   lb.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:9999;display:flex;align-items:center;justify-content:center;cursor:zoom-out';
   lb.onclick = () => document.body.removeChild(lb);
-  lb.innerHTML = `<img src="${src}" style="max-width:92vw;max-height:88vh;border-radius:12px;box-shadow:0 8px 48px rgba(0,0,0,.6)" alt="Photo">`;
+  const img = document.createElement('img');
+  img.src = safe;
+  img.alt = 'Photo';
+  img.style.cssText = 'max-width:92vw;max-height:88vh;border-radius:12px;box-shadow:0 8px 48px rgba(0,0,0,.6)';
+  lb.appendChild(img);
   document.body.appendChild(lb);
 }
 
@@ -907,27 +933,38 @@ async function loadReviews(productId) {
       return;
     }
 
-    list.innerHTML = reviews.map(r => `
+    const ratingOf = (r) => {
+      const n = Number(r.rating);
+      return Number.isFinite(n) ? Math.max(0, Math.min(5, n)) : 0;
+    };
+    list.innerHTML = reviews.map(r => {
+      const rating = ratingOf(r);
+      const initial = escapeHtml(String(r.last_name || '').charAt(0));
+      const photos = (r.photos || []).map(p => {
+        const src = escapeHtml(safeUrl(p));
+        return src ? `<img src="${src}" class="review-photo" alt="Photo du produit reçu">` : '';
+      }).join('');
+      return `
       <div class="review-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
           <div>
-            <div class="review-stars">${starsHtml(r.rating)}</div>
-            <div class="review-meta">${r.first_name} ${r.last_name.charAt(0)}. — ${formatDate(r.created_at)}</div>
+            <div class="review-stars">${starsHtml(rating)}</div>
+            <div class="review-meta">${escapeHtml(r.first_name)} ${initial}. — ${formatDate(r.created_at)}</div>
           </div>
-          <span style="font-size:1.4rem">${r.rating >= 4 ? '😍' : r.rating >= 3 ? '🙂' : '😐'}</span>
+          <span style="font-size:1.4rem">${rating >= 4 ? '😍' : rating >= 3 ? '🙂' : '😐'}</span>
         </div>
-        ${r.comment ? `<div class="review-comment">${r.comment.replace(/</g,'&lt;').replace(/>/g,'&gt;')}</div>` : ''}
-        ${r.photos && r.photos.length > 0 ? `
-          <div class="review-photos">
-            ${r.photos.map(p => `<img src="${p}" class="review-photo" onclick="openLightbox('${p}')" alt="Photo du produit reçu">`).join('')}
-          </div>` : ''}
+        ${r.comment ? `<div class="review-comment">${escapeHtml(r.comment)}</div>` : ''}
+        ${photos ? `<div class="review-photos">${photos}</div>` : ''}
         ${r.admin_reply ? `
           <div style="margin-top:12px;padding:12px 14px;background:var(--rose-pale);border-radius:var(--radius);border-left:3px solid var(--rose)">
             <div style="font-size:.78rem;font-weight:700;color:var(--rose-dark);margin-bottom:4px">🧶 Réponse de Tout en Aiguilles</div>
-            <div style="font-size:.85rem;color:var(--text)">${r.admin_reply.replace(/</g,'&lt;').replace(/>/g,'&gt;')}</div>
+            <div style="font-size:.85rem;color:var(--text)">${escapeHtml(r.admin_reply)}</div>
           </div>` : ''}
-      </div>
-    `).join('');
+      </div>`;
+    }).join('');
+    list.querySelectorAll('.review-photo').forEach(img => {
+      img.addEventListener('click', () => openLightbox(img.getAttribute('src')));
+    });
   } catch (e) {
     console.error('Erreur chargement avis:', e);
   }
@@ -968,17 +1005,19 @@ async function loadVariants(product) {
     document.getElementById('variants-title').textContent = 'Choisir une option';
 
     list.innerHTML = variants.map(v => {
-      const thumb = v.images?.[0] || '';
-      const oos = v.stock === 0;
+      const thumb = escapeHtml(safeUrl(v.images?.[0] || ''));
+      const oos = Number(v.stock) === 0;
+      const label = escapeHtml(v.label);
+      const initial = escapeHtml(String(v.label || '?').charAt(0).toUpperCase());
       return `
-        <button type="button" data-vid="${v.id}"
+        <button type="button" data-vid="${Number(v.id)}"
           class="variant-btn${oos ? ' out' : ''}"
-          onclick="selectVariant(${v.id})"
-          title="${v.label}${oos ? ' — Rupture de stock' : ''}">
+          onclick="selectVariant(${Number(v.id)})"
+          title="${label}${oos ? ' — Rupture de stock' : ''}">
           ${thumb
-            ? `<img src="${thumb}" alt="${v.label}" loading="lazy">`
-            : `<span>${v.label.charAt(0).toUpperCase()}</span>`}
-          <span class="variant-label">${v.label}</span>
+            ? `<img src="${thumb}" alt="${label}" loading="lazy">`
+            : `<span>${initial}</span>`}
+          <span class="variant-label">${label}</span>
           ${oos ? '<span class="variant-oos">✗</span>' : ''}
         </button>`;
     }).join('');
@@ -1014,8 +1053,8 @@ function selectVariant(vid) {
   const stockEl = document.getElementById('prod-stock');
   const cartBtn = document.getElementById('add-cart-btn');
   if (stockEl) {
-    if (v.stock > 0) {
-      stockEl.innerHTML = `<span style="background:var(--sage-pale);color:var(--sage-dark);padding:4px 12px;border-radius:20px;font-size:.8rem;font-weight:700">✓ En stock (${v.stock} dispo.)</span>`;
+    if (Number(v.stock) > 0) {
+      stockEl.innerHTML = `<span style="background:var(--sage-pale);color:var(--sage-dark);padding:4px 12px;border-radius:20px;font-size:.8rem;font-weight:700">✓ En stock (${Number(v.stock)} dispo.)</span>`;
       if (cartBtn) cartBtn.disabled = false;
     } else {
       stockEl.innerHTML = `<span style="background:#F8D7DA;color:#721C24;padding:4px 12px;border-radius:20px;font-size:.8rem;font-weight:700">Rupture de stock</span>`;
@@ -1036,23 +1075,10 @@ function renderGallery(images, name) {
   const thumbsEl = document.getElementById('thumbs');
   const mainEl   = document.getElementById('main-img');
   if (!thumbsEl || !mainEl) return;
-
-  thumbsEl.innerHTML = images.map((img, i) => `
-    <div class="gallery-thumb ${i === 0 ? 'active' : ''}" onclick="setMainImg('${img}', this)">
-      <img src="${img}" alt="${(name || 'Produit').replace(/"/g, '&quot;')} — photo ${i + 1}" loading="lazy" onerror="this.parentElement.innerHTML='🧶'">
-    </div>`).join('');
-
-  const slides = images.map((img, i) => `
-    <div class="gallery-slide">
-      <img src="${img}" alt="${name}" loading="${i === 0 ? 'eager' : 'lazy'}" onerror="this.parentElement.innerHTML='🧶'">
-    </div>`).join('');
-
-  const dots = images.length > 1 ? `
-    <div class="gallery-dots" id="gallery-dots">
-      ${images.map((_, i) => `<button class="gallery-dot${i === 0 ? ' active' : ''}" onclick="goToSlide(${i})" aria-label="Photo ${i + 1}"></button>`).join('')}
-    </div>` : '';
-
-  mainEl.innerHTML = `<div class="gallery-carousel" id="gallery-carousel">${slides}</div>${dots}`;
+  const gallery = galleryMarkup(images, name);
+  thumbsEl.innerHTML = gallery.thumbs;
+  mainEl.innerHTML = gallery.main;
+  bindGalleryThumbs(thumbsEl);
   initGalleryCarousel();
 }
 

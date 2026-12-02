@@ -12,28 +12,24 @@ const multer = require('multer');
 const { processAndSaveImage } = require('./utils/imageProcess');
 const { asyncRoute } = require('./middleware/asyncRoute');
 
+const { assertProductionSecrets, getJwtSecret, getAdminPath, isProduction } = require('./utils/secrets');
+
+// En production, JWT_SECRET et ADMIN_PATH sont obligatoires. Aucune valeur
+// de repli du dépôt n'est utilisée, et le message d'arrêt ne contient pas
+// la valeur du secret. Hors production, un repli local reste disponible.
+let JWT_SECRET;
+let ADMIN_PATH;
+try {
+  assertProductionSecrets();
+  JWT_SECRET = getJwtSecret();
+  ADMIN_PATH = getAdminPath();
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
+
 const app = express();
 const PORT = process.env.PORT || 3000;
-const JWT_SECRET = process.env.JWT_SECRET || 'toutenaiguilles_secret_dev_key_2024';
-
-// Chemin d'accès au backoffice — configurable via variable d'environnement
-// Valeur par défaut non-évidente, à remplacer dans Railway par ADMIN_PATH
-const ADMIN_PATH = process.env.ADMIN_PATH || 'atelier';
-
-// ─── Alerte sécurité : valeurs par défaut détectées ──────────
-// Ces valeurs par défaut sont visibles dans le code source (donc publiques).
-// En production, JWT_SECRET et ADMIN_PATH DOIVENT être définis dans les
-// variables d'environnement Railway avec des valeurs uniques.
-if (process.env.NODE_ENV === 'production' || process.env.RAILWAY_ENVIRONMENT) {
-  if (!process.env.JWT_SECRET) {
-    console.warn('\n⚠️⚠️⚠️  SÉCURITÉ : JWT_SECRET non défini — valeur par défaut (publique) utilisée !');
-    console.warn('   → Définissez JWT_SECRET dans les variables Railway (chaîne aléatoire longue).\n');
-  }
-  if (!process.env.ADMIN_PATH) {
-    console.warn('\n⚠️⚠️⚠️  SÉCURITÉ : ADMIN_PATH non défini — chemin admin par défaut ("atelier", public) utilisé !');
-    console.warn('   → Définissez ADMIN_PATH dans les variables Railway avec une valeur secrète.\n');
-  }
-}
 
 // ─── Vérification node:sqlite ────────────────────────────────
 try {
@@ -603,7 +599,11 @@ app.listen(PORT, async () => {
 
   console.log(`\n🧶 Tout en Aiguilles — Serveur démarré`);
   console.log(`   → Site     : http://localhost:${PORT}`);
-  console.log(`   → Admin    : http://localhost:${PORT}/${ADMIN_PATH}/`);
+  if (isProduction()) {
+    console.log('   → Admin    : chemin configuré (non affiché)');
+  } else {
+    console.log(`   → Admin    : http://localhost:${PORT}/${ADMIN_PATH}/`);
+  }
   console.log(`   → API      : http://localhost:${PORT}/api/health`);
 
   if (admins === 0) {
