@@ -179,7 +179,7 @@ async function loadUsers() {
     applyFiltersAndSort();
   } catch (e) {
     document.getElementById('users-body').innerHTML =
-      `<tr><td colspan="9" style="text-align:center;color:#d9534f;padding:24px">Erreur : ${e.message}</td></tr>`;
+      `<tr><td colspan="9" style="text-align:center;color:#d9534f;padding:24px">Erreur : ${escapeHtml(e.message)}</td></tr>`;
   }
 }
 
@@ -224,26 +224,28 @@ function renderUsers(users) {
     return;
   }
   tbody.innerHTML = users.map(u => {
-    const initials = `${u.first_name[0]}${u.last_name[0]}`.toUpperCase();
-    const avatarHtml = u.avatar_url
-      ? `<img src="${u.avatar_url}" class="user-avatar-sm" alt="${initials}">`
+    const initials = escapeHtml(`${(u.first_name || '?').charAt(0)}${(u.last_name || '?').charAt(0)}`.toUpperCase());
+    const avatarSrc = escapeHtml(safeUrl(u.avatar_url));
+    const avatarHtml = avatarSrc
+      ? `<img src="${avatarSrc}" class="user-avatar-sm" alt="${initials}">`
       : `<div class="user-avatar-initials">${initials}</div>`;
+    const fullName = escapeJsInHtmlAttr(`${u.first_name || ''} ${u.last_name || ''}`.trim());
 
     return `
-    <tr id="user-row-${u.id}">
-      <td style="color:var(--text-light);font-size:.8rem">#${u.id}</td>
+    <tr id="user-row-${Number(u.id)}">
+      <td style="color:var(--text-light);font-size:.8rem">#${Number(u.id)}</td>
       <td>
         <div style="display:flex;align-items:center;gap:10px">
           ${avatarHtml}
           <div>
-            <div style="font-weight:600;font-size:.9rem">${u.first_name} ${u.last_name}${u.id === me?.id ? ' <span style="font-size:.7rem;color:var(--rose-dark)">(vous)</span>' : ''}</div>
+            <div style="font-weight:600;font-size:.9rem">${escapeHtml(u.first_name)} ${escapeHtml(u.last_name)}${u.id === me?.id ? ' <span style="font-size:.7rem;color:var(--rose-dark)">(vous)</span>' : ''}</div>
           </div>
         </div>
       </td>
       <td style="font-size:.85rem;color:${u.username ? 'var(--text)' : 'var(--text-light)'}">
-        ${u.username ? `<span style="background:var(--cream);border-radius:20px;padding:2px 10px;font-size:.8rem">@${u.username}</span>` : '<span style="font-size:.78rem">—</span>'}
+        ${u.username ? `<span style="background:var(--cream);border-radius:20px;padding:2px 10px;font-size:.8rem">@${escapeHtml(u.username)}</span>` : '<span style="font-size:.78rem">—</span>'}
       </td>
-      <td style="font-size:.85rem">${u.email}</td>
+      <td style="font-size:.85rem">${escapeHtml(u.email)}</td>
       <td>
         ${u.email_verified
           ? '<span style="color:#5a9e6f;font-size:.8rem;font-weight:600">✅ Vérifié</span>'
@@ -262,12 +264,12 @@ function renderUsers(users) {
       <td style="font-size:.8rem;color:var(--text-light)">${formatDate(u.created_at)}</td>
       <td>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <button class="btn btn-ghost btn-sm" onclick="showUserOrders(${u.id}, '${escJsAttr(u.email)}', '${escJsAttr(u.first_name + ' ' + u.last_name)}')">📦 Commandes</button>
+          <button class="btn btn-ghost btn-sm" onclick="showUserOrders(${Number(u.id)}, '${escapeJsInHtmlAttr(u.email)}', '${fullName}')">📦 Commandes</button>
           ${u.id !== me?.id ? `
             ${u.role === 'admin'
-              ? `<button class="btn btn-secondary btn-sm" onclick="changeRole(${u.id}, 'customer')">Rétrograder</button>`
-              : `<button class="btn btn-primary btn-sm" onclick="promoteToAdmin(${u.id}, '${escJsAttr(u.first_name + ' ' + u.last_name)}')">Promouvoir admin</button>`}
-            <button class="btn btn-sm" style="background:#f8d7da;color:#d9534f;border:none" onclick="confirmDelete(${u.id}, '${escJsAttr(u.first_name + ' ' + u.last_name)}')">🗑️</button>
+              ? `<button class="btn btn-secondary btn-sm" onclick="changeRole(${Number(u.id)}, 'customer')">Rétrograder</button>`
+              : `<button class="btn btn-primary btn-sm" onclick="promoteToAdmin(${Number(u.id)}, '${fullName}')">Promouvoir admin</button>`}
+            <button class="btn btn-sm" style="background:#f8d7da;color:#d9534f;border:none" onclick="confirmDelete(${Number(u.id)}, '${fullName}')">🗑️</button>
           ` : ''}
         </div>
       </td>
@@ -279,10 +281,7 @@ function renderUsers(users) {
 // onclick="...('...')" — protège contre les apostrophes (noms "O'Brien",
 // "N'Diaye"...) qui cassaient silencieusement le handler avant cette correction.
 function escJsAttr(str) {
-  return String(str || '')
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/"/g, '&quot;');
+  return escapeJsInHtmlAttr(str);
 }
 
 // ─── Historique de commandes d'un client ──────────────────
@@ -312,12 +311,12 @@ async function showUserOrders(userId, email, name) {
           <td style="font-weight:700">#${o.id}</td>
           <td>${(o.items || []).length} article${(o.items || []).length > 1 ? 's' : ''}</td>
           <td style="font-weight:700;color:var(--rose-dark)">${Number(o.total).toFixed(2)} €</td>
-          <td><span class="order-status status-${o.status}">${ORDER_STATUS_LABELS[o.status] || o.status}</span></td>
+          <td><span class="order-status status-${safeOrderStatus(o.status)}">${ORDER_STATUS_LABELS[o.status] || escapeHtml(o.status || '')}</span></td>
           <td style="font-size:.8rem;color:var(--text-light)">${formatDate(o.created_at)}</td>
         </tr>`).join('')
       : '<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--text-light)">Aucune commande pour ce client</td></tr>';
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:#d9534f">${e.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:#d9534f">${escapeHtml(e.message)}</td></tr>`;
   }
 }
 

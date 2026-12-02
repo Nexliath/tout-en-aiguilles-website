@@ -17,6 +17,45 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+// URL sûre pour href/src : http(s), chemin du site, ou data:image généré
+// par le serveur (avatar JPEG). javascript:, data:text/html et tout
+// attribut injecté (guillemet, onerror=) sont rejetés.
+function safeUrl(url) {
+  if (typeof url !== 'string') return '';
+  const s = url.trim();
+  if (!s || s.length > 200000) return '';
+  if (/[\u0000-\u001F\u007F"'<>`\\\s]/.test(s)) return '';
+  if (/^data:image\/(?:jpeg|jpg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)) return s;
+  if (s.startsWith('/') && !s.startsWith('//')) {
+    return /^\/[A-Za-z0-9._~%!$&()*+,;=:@/?#\-]+$/.test(s) ? s : '';
+  }
+  let parsed;
+  try { parsed = new URL(s); } catch { return ''; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+  if (parsed.username || parsed.password) return '';
+  return s;
+}
+
+// Valeur insérée dans un handler inline entre quotes simples, lui-même
+// dans un attribut HTML entre quotes doubles.
+function escapeJsInHtmlAttr(str) {
+  return String(str == null ? '' : str)
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, '\\\'')
+    .replace(/\r/g, '')
+    .replace(/\n/g, '\\n')
+    .replace(/\u2028/g, '')
+    .replace(/\u2029/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function safeOrderStatus(status) {
+  return ['pending', 'paid', 'shipped', 'delivered', 'cancelled'].includes(status) ? status : 'unknown';
+}
+
 // ─── Consentement cookies (RGPD/CNIL) ───────────────────────
 // Google Tag Manager ne doit être chargé qu'après consentement explicite
 // du visiteur (mesure d'audience = cookie non essentiel). Ce bloc remplace
@@ -212,17 +251,21 @@ function initHeaderSearch() {
     try {
       const products = await apiFetch(`/products?search=${encodeURIComponent(term)}&limit=6`);
       if (!products.length) {
-        dropdown.innerHTML = `<div class="hs-empty">Aucun résultat pour « ${term} »</div>`;
+        dropdown.innerHTML = `<div class="hs-empty">Aucun résultat pour « ${escapeHtml(term)} »</div>`;
         return;
       }
-      dropdown.innerHTML = products.map(p => `
-        <a class="hs-result" href="/produit.html?slug=${p.slug}">
-          ${p.images && p.images[0] ? `<img src="${p.images[0]}" alt="">` : '<div class="hs-result-ph">🧶</div>'}
+      dropdown.innerHTML = products.map(p => {
+        const img = escapeHtml(safeUrl(p.images && p.images[0]));
+        const slug = encodeURIComponent(p.slug || '');
+        return `
+        <a class="hs-result" href="/produit.html?slug=${slug}">
+          ${img ? `<img src="${img}" alt="">` : '<div class="hs-result-ph">🧶</div>'}
           <div>
-            <div class="hs-result-name">${p.name}</div>
+            <div class="hs-result-name">${escapeHtml(p.name)}</div>
             <div class="hs-result-price">${Number(p.price).toFixed(2)} €</div>
           </div>
-        </a>`).join('') +
+        </a>`;
+      }).join('') +
         `<a class="hs-seeall" href="/boutique.html?search=${encodeURIComponent(term)}">Voir tous les résultats →</a>`;
     } catch {
       dropdown.innerHTML = '<div class="hs-empty">Erreur de recherche</div>';
@@ -778,9 +821,22 @@ async function doLogin() {
     setTimeout(() => location.reload(), 500);
   } catch (e) {
     errEl.style.display = '';
-    // Email non vérifié → proposer de renvoyer le lien
+    errEl.textContent = '';
+    // Email non vérifié → proposer de renvoyer le lien, sans injecter
+    // l'email dans un handler inline.
     if (e.message && e.message.includes('confirmer')) {
-      errEl.innerHTML = `${e.message} <a href="#" onclick="resendVerification('${email}');return false;" style="color:#c8937a;text-decoration:underline;display:block;margin-top:6px">Renvoyer l'email de confirmation</a>`;
+      const msg = document.createElement('span');
+      msg.textContent = e.message;
+      const link = document.createElement('a');
+      link.href = '#';
+      link.textContent = "Renvoyer l'email de confirmation";
+      link.style.cssText = 'color:#c8937a;text-decoration:underline;display:block;margin-top:6px';
+      link.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        resendVerification(email);
+      });
+      errEl.appendChild(msg);
+      errEl.appendChild(link);
     } else {
       errEl.textContent = e.message;
     }
@@ -909,7 +965,7 @@ async function doMfaSetupConfirm() {
     Auth.save(data.token, data.user);
     document.getElementById('mfa-setup-step-qr').style.display = 'none';
     const list = document.getElementById('mfa-recovery-codes-list');
-    list.innerHTML = data.recovery_codes.map(function(c) { return `<div>${c}</div>`; }).join('');
+    list.innerHTML = data.recovery_codes.map(function(c) { return `<div>${escapeHtml(c)}</div>`; }).join('');
     document.getElementById('mfa-setup-step-recovery').style.display = '';
   } catch (e) {
     errEl.style.display = '';
@@ -1066,7 +1122,7 @@ async function doRegister() {
       // Afficher un message persistant sur la page
       const banner = document.createElement('div');
       banner.style.cssText = 'position:fixed;top:80px;left:50%;transform:translateX(-50%);background:#fff;border:2px solid #c8937a;border-radius:12px;padding:20px 28px;z-index:9999;text-align:center;max-width:420px;box-shadow:0 4px 20px rgba(0,0,0,.12)';
-      banner.innerHTML = `<div style="font-size:2rem;margin-bottom:8px">📧</div><strong style="color:#5a3e2b">Vérifiez votre boîte mail !</strong><p style="color:#6b5547;margin:8px 0 0;font-size:.9rem">Cliquez sur le lien envoyé à <b>${email}</b> pour activer votre compte.</p>`;
+      banner.innerHTML = `<div style="font-size:2rem;margin-bottom:8px">📧</div><strong style="color:#5a3e2b">Vérifiez votre boîte mail !</strong><p style="color:#6b5547;margin:8px 0 0;font-size:.9rem">Cliquez sur le lien envoyé à <b>${escapeHtml(email)}</b> pour activer votre compte.</p>`;
       document.body.appendChild(banner);
       setTimeout(() => banner.remove(), 8000);
       return;
@@ -1089,13 +1145,16 @@ function initHeader() {
   if (userBtn) {
     if (Auth.isLoggedIn()) {
       const u = Auth.getUser();
-      if (u && u.avatar_url) {
-        userBtn.innerHTML = `<img src="${u.avatar_url}" style="width:32px;height:32px;object-fit:cover;border-radius:50%;display:block" alt="${u.first_name}">`;
+      const avatarSrc = u && escapeHtml(safeUrl(u.avatar_url));
+      if (avatarSrc) {
+        const alt = escapeHtml(u.first_name || '');
+        userBtn.innerHTML = `<img src="${avatarSrc}" style="width:32px;height:32px;object-fit:cover;border-radius:50%;display:block" alt="${alt}">`;
         userBtn.style.padding = '0';
         userBtn.style.overflow = 'hidden';
         userBtn.style.borderRadius = '50%';
-      } else {
-        userBtn.innerHTML = `<span style="font-size:.9rem;font-weight:700;color:var(--rose-dark)">${u.first_name[0]}${u.last_name[0]}</span>`;
+      } else if (u) {
+        const initials = escapeHtml(`${(u.first_name || '?').charAt(0)}${(u.last_name || '?').charAt(0)}`);
+        userBtn.innerHTML = `<span style="font-size:.9rem;font-weight:700;color:var(--rose-dark)">${initials}</span>`;
       }
       userBtn.onclick = () => window.location.href = '/compte.html';
     } else {
@@ -1141,48 +1200,50 @@ function renderStars(rating) {
 function renderProductCard(p) {
   window._pcache[p.id] = p;
 
-  const img = p.images && p.images.length > 0
-    ? `<img src="${p.images[0]}" alt="${p.name}" loading="lazy">`
+  const imgSrc = p.images && p.images.length > 0 ? escapeHtml(safeUrl(p.images[0])) : '';
+  const safeName = escapeHtml(p.name);
+  const img = imgSrc
+    ? `<img src="${imgSrc}" alt="${safeName}" loading="lazy">`
     : '';
   const placeholder = `<div class="product-card-placeholder" ${img ? 'style="display:none"' : ''}>🧶</div>`;
   const isFav = Favorites.has(p.id);
-  const inStock = p.stock > 0;
+  const inStock = Number(p.stock) > 0;
   const tags = Array.isArray(p.tags) && p.tags.length > 0
-    ? p.tags.slice(0, 3).map(t => `<span class="product-card-tag">${t}</span>`).join('')
+    ? p.tags.slice(0, 3).map(t => `<span class="product-card-tag">${escapeHtml(t)}</span>`).join('')
     : '';
 
   // Badge "Nouveau" si créé il y a moins de 30 jours
   const isNew = p.created_at && (Date.now() - new Date(p.created_at).getTime()) < 30 * 24 * 60 * 60 * 1000;
   // Urgence stock (≤ 3 en stock)
-  const isLowStock = inStock && p.stock <= 3;
+  const isLowStock = inStock && Number(p.stock) <= 3;
   // Note moyenne
   const avgRating = p.avg_rating ? Number(p.avg_rating) : 0;
   const reviewCount = Number(p.review_count || 0);
 
   return `
-    <div class="card product-card" data-id="${p.id}">
-      <a class="card-full-link" href="/produit.html?id=${p.id}" aria-label="Voir ${p.name}"></a>
-      <a href="/produit.html?id=${p.id}">
+    <div class="card product-card" data-id="${Number(p.id)}">
+      <a class="card-full-link" href="/produit.html?id=${Number(p.id)}" aria-label="Voir ${safeName}"></a>
+      <a href="/produit.html?id=${Number(p.id)}">
         <div class="product-card-img">${img}${placeholder}</div>
         ${!inStock ? '<span class="out-of-stock">Rupture de stock</span>' : ''}
         ${p.is_featured && !isNew ? '<span class="badge-featured">✦ Coup de cœur</span>' : ''}
         ${isNew ? '<span class="badge-new-product">Nouveau</span>' : ''}
       </a>
       <div class="product-card-body">
-        <div class="product-card-cat">${p.category_name || ''}</div>
-        <a href="/produit.html?id=${p.id}">
-          <div class="product-card-name">${p.name}</div>
+        <div class="product-card-cat">${escapeHtml(p.category_name || '')}</div>
+        <a href="/produit.html?id=${Number(p.id)}">
+          <div class="product-card-name">${safeName}</div>
         </a>
         ${reviewCount > 0 ? `<div class="product-card-stars">${renderStars(avgRating)}<span class="stars-count">${avgRating.toFixed(1)} (${reviewCount})</span></div>` : ''}
-        ${isLowStock ? `<div class="stock-urgency">⚡ Plus que ${p.stock} en stock !</div>` : ''}
-        <div class="product-card-price">${p.price.toFixed(2)} €</div>
+        ${isLowStock ? `<div class="stock-urgency">⚡ Plus que ${Number(p.stock)} en stock !</div>` : ''}
+        <div class="product-card-price">${Number(p.price).toFixed(2)} €</div>
         <div class="product-card-bottom">
           ${tags ? `<div class="product-card-tags">${tags}</div>` : ''}
           <div class="product-card-footer">
-            <button class="btn btn-primary btn-sm card-add-btn" data-pid="${p.id}" ${!inStock ? 'disabled' : ''}>
+            <button class="btn btn-primary btn-sm card-add-btn" data-pid="${Number(p.id)}" ${!inStock ? 'disabled' : ''}>
               <span class="btn-icon">🛒</span><span class="btn-label"> Ajouter</span>
             </button>
-            <button class="favorite-btn ${isFav ? 'active' : ''} card-fav-btn" data-pid="${p.id}" title="${isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}">
+            <button class="favorite-btn ${isFav ? 'active' : ''} card-fav-btn" data-pid="${Number(p.id)}" title="${isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}">
               ${isFav ? '❤️' : '🤍'}
             </button>
           </div>

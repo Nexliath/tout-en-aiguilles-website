@@ -588,33 +588,45 @@ function renderCart() {
   document.getElementById('empty-cart').style.display = 'none';
   document.getElementById('cart-content').style.display = '';
 
-  document.getElementById('cart-items').innerHTML = items.map(item => `
+  document.getElementById('cart-items').innerHTML = items.map(item => {
+    const pid = Number(item.product_id);
+    const qty = Number(item.qty);
+    const vid = item.variant_id ? Number(item.variant_id) : null;
+    const vidArg = Number.isInteger(vid) ? vid : 'null';
+    const img = escapeHtml(safeUrl(item.image));
+    const name = escapeHtml(item.name);
+    const variant = item.variant_label ? escapeHtml(item.variant_label) : '';
+    const price = Number(item.price);
+    return `
     <div class="cart-item">
-      <a href="/produit.html?id=${item.product_id}" style="text-decoration:none;flex-shrink:0" title="Voir le produit">
+      <a href="/produit.html?id=${pid}" style="text-decoration:none;flex-shrink:0" title="Voir le produit">
         <div class="cart-item-img">
-          ${item.image ? `<img src="${item.image}" alt="${item.name}" onerror="this.parentElement.innerHTML='🧶'">` : '🧶'}
+          ${img ? `<img src="${img}" alt="${name}">` : '🧶'}
         </div>
       </a>
       <div class="cart-item-info">
-        <a href="/produit.html?id=${item.product_id}" style="text-decoration:none;color:inherit">
-        <div class="cart-item-name" style="hover:text-decoration:underline">${item.name}${item.variant_label ? ` <span style="font-weight:400;color:var(--text-light)">— ${item.variant_label}</span>` : ''}</div>
+        <a href="/produit.html?id=${pid}" style="text-decoration:none;color:inherit">
+        <div class="cart-item-name">${name}${variant ? ` <span style="font-weight:400;color:var(--text-light)">— ${variant}</span>` : ''}</div>
         </a>
-        <div class="cart-item-price">${item.price.toFixed(2)} €</div>
+        <div class="cart-item-price">${price.toFixed(2)} €</div>
         <div class="qty-control">
-          <button class="qty-btn" onclick="updateQty(${item.product_id}, ${item.qty - 1}, ${item.variant_id || 'null'})">−</button>
-          <span class="qty-val">${item.qty}</span>
-          <button class="qty-btn" onclick="updateQty(${item.product_id}, ${item.qty + 1}, ${item.variant_id || 'null'})">+</button>
+          <button class="qty-btn" onclick="updateQty(${pid}, ${qty - 1}, ${vidArg})">−</button>
+          <span class="qty-val">${qty}</span>
+          <button class="qty-btn" onclick="updateQty(${pid}, ${qty + 1}, ${vidArg})">+</button>
         </div>
       </div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px">
-        <span style="font-weight:700;color:var(--rose-dark)">${(item.price * item.qty).toFixed(2)} €</span>
-        <button onclick="Cart.remove(${item.product_id}, ${item.variant_id || 'null'}); renderCart();" style="border:none;background:none;color:var(--text-light);font-size:.8rem;cursor:pointer">✕ Supprimer</button>
+        <span style="font-weight:700;color:var(--rose-dark)">${(price * qty).toFixed(2)} €</span>
+        <button onclick="Cart.remove(${pid}, ${vidArg}); renderCart();" style="border:none;background:none;color:var(--text-light);font-size:.8rem;cursor:pointer">✕ Supprimer</button>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 
-  document.getElementById('cart-summary').innerHTML = items.map(i =>
-    `<div class="cart-total-row"><span>${i.name}${i.variant_label ? ` (${i.variant_label})` : ''} × ${i.qty}</span><span>${(i.price * i.qty).toFixed(2)} €</span></div>`
-  ).join('');
+  document.getElementById('cart-summary').innerHTML = items.map(i => {
+    const name = escapeHtml(i.name);
+    const variant = i.variant_label ? escapeHtml(i.variant_label) : '';
+    return `<div class="cart-total-row"><span>${name}${variant ? ` (${variant})` : ''} × ${Number(i.qty)}</span><span>${(Number(i.price) * Number(i.qty)).toFixed(2)} €</span></div>`;
+  }).join('');
 
   updateDeliveryRow();
 
@@ -773,8 +785,13 @@ async function startCheckout() {
       Cart.clear();
       window.location.href = result.checkout_url;
     } else if (result.demo) {
-      Cart.clear();
-      window.location.href = `/commande-confirmee.html?order=${result.order_id}&demo=true`;
+      // Le mode démo ne confirme plus un paiement : ne pas vider le panier
+      // ni afficher la page de commande payée.
+      const errEl = document.getElementById('checkout-error');
+      errEl.textContent = result.message || 'Paiement non confirmé : la commande n\'a pas été encaissée.';
+      errEl.style.display = '';
+      btn.disabled = false;
+      btn.innerHTML = '🔒 Payer en sécurité';
     } else {
       // Avant cette correction, une réponse serveur d'une forme inattendue
       // (ni checkout_url ni demo, sans pour autant être une erreur HTTP)
@@ -851,8 +868,9 @@ function renderPayPalButton() {
       }
       const result = await apiFetch('/orders/paypal/create', { method: 'POST', body: payload });
       if (result.demo) {
-        Cart.clear();
-        window.location.href = `/commande-confirmee.html?order=${result.order_id}&demo=true`;
+        const errEl = document.getElementById('checkout-error');
+        errEl.textContent = result.message || 'PayPal non confirmé : la commande n\'a pas été encaissée.';
+        errEl.style.display = '';
         throw new Error('demo');
       }
       paypalOrderId = result.paypal_order_id;
@@ -898,9 +916,9 @@ async function loadSavedAddresses() {
     section.style.display = '';
 
     container.innerHTML = _savedAddresses.map(a => `
-      <div class="saved-addr-card${a.is_primary ? ' selected' : ''}" id="addr-card-${a.id}" onclick="selectSavedAddress(${a.id})">
-        <div class="saved-addr-card-label">📍 ${a.label}${a.is_primary ? ' ★' : ''}</div>
-        <div class="saved-addr-card-addr">${a.first_name} ${a.last_name}<br>${a.address}<br>${a.postal_code} ${a.city}</div>
+      <div class="saved-addr-card${a.is_primary ? ' selected' : ''}" id="addr-card-${Number(a.id)}" onclick="selectSavedAddress(${Number(a.id)})">
+        <div class="saved-addr-card-label">📍 ${escapeHtml(a.label)}${a.is_primary ? ' ★' : ''}</div>
+        <div class="saved-addr-card-addr">${escapeHtml(a.first_name)} ${escapeHtml(a.last_name)}<br>${escapeHtml(a.address)}<br>${escapeHtml(a.postal_code)} ${escapeHtml(a.city)}</div>
       </div>`).join('');
 
     // Auto-remplir avec l'adresse principale

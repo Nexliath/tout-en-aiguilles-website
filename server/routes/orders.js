@@ -5,6 +5,9 @@ const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { sendNewOrderNotification, sendOrderStatusEmail, sendReviewRequestEmail, sendRelayChangeEmail, sendOversellAlert } = require('../utils/email');
 const { logActivity } = require('../utils/activityLog');
 const { asyncRoute } = require('../middleware/asyncRoute');
+const { isProduction } = require('../utils/secrets');
+const { computeDeliveryFee, itemWeightGrams } = require('../utils/delivery');
+const { validateCustomer, validateGiftMessage, validatePromoCodeInput } = require('../utils/customerInput');
 
 // Anti-bruteforce : suivi de commande invité (numéro + email requis) —
 // limite les tentatives d'énumération d'ID de commande.
@@ -71,6 +74,7 @@ function resolveOrderItems(items) {
       image: images[0] || '',
       variant_id: variant ? variant.id : null,
       variant_label: variant ? variant.label : null,
+      weight_grams: itemWeightGrams(product),
     });
   }
   return { resolved, productsTotal };
@@ -142,17 +146,104 @@ function incrementPromoUsage(code) {
   try { db.prepare('UPDATE promo_codes SET uses_count = uses_count + 1 WHERE code = ? COLLATE NOCASE').run(code); } catch (e) { console.error('incrementPromoUsage error:', e.message); }
 }
 
-// Valide la présence des champs client minimum requis pour créer une
-// commande — évite un crash (TypeError sur customer.xxx) si le corps de
-// la requête est malformé ou envoyé sans passer par le formulaire du site.
-function validateCustomer(customer) {
-  if (!customer || typeof customer !== 'object') throw new Error('Informations client manquantes');
-  const required = ['email', 'first_name', 'last_name', 'address', 'city', 'postal_code'];
-  for (const field of required) {
-    if (!customer[field] || typeof customer[field] !== 'string' || !customer[field].trim()) {
-      throw new Error('Informations client incomplètes');
-    }
+function itemsForStorage(items) {
+  return items.map(({ weight_grams, ...rest }) => rest);
+}
+
+function paypalCredentialsPresent() {
+  const cid = process.env.PAYPAL_CLIENT_ID;
+  const sec = process.env.PAYPAL_CLIENT_SECRET;
+  return !!(cid && sec && String(cid).trim() && String(sec).trim());
+}
+
+const CARD_UNAVAILABLE = 'Le paiement par carte est temporairement indisponible. Aucune commande n\'a été encaissée.';
+const PAYPAL_UNAVAILABLE = 'Le paiement PayPal est temporairement indisponible. Aucune commande n\'a été encaissée.';
+
+// Valide le corps checkout/PayPal, ignore delivery.fee (recalcul serveur)
+// et ne touche ni au stock ni aux promos. Les erreurs métier portent statusCode.
+async function prepareCheckout(body) {
+  const payload = body && typeof body === 'object' ? body : {};
+  const { items, customer, delivery, gift_wrap, gift_message, promo_code } = payload;
+  if (!Array.isArray(items) || items.length === 0) {
+    const err = new Error('Panier vide');
+    err.statusCode = 400;
+    throw err;
   }
+  if (items.length > 50) {
+    const err = new Error('Panier trop volumineux');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let customerClean;
+  let giftMessage;
+  let promoInput;
+  try {
+    customerClean = validateCustomer(customer);
+    giftMessage = validateGiftMessage(gift_message);
+    promoInput = validatePromoCodeInput(promo_code);
+  } catch (e) {
+    if (!e.statusCode) e.statusCode = 400;
+    throw e;
+  }
+
+  const deliveryType = delivery && delivery.type ? delivery.type : 'home';
+  const relayRaw = delivery && Object.prototype.hasOwnProperty.call(delivery, 'relay_point')
+    ? delivery.relay_point
+    : null;
+
+  let orderItems;
+  let productsTotal;
+  try {
+    ({ resolved: orderItems, productsTotal } = resolveOrderItems(items));
+  } catch (e) {
+    if (!e.statusCode) e.statusCode = 400;
+    throw e;
+  }
+
+  let promoResult;
+  try {
+    promoResult = validatePromoCode(promoInput, productsTotal);
+  } catch (e) {
+    if (!e.statusCode) e.statusCode = 400;
+    throw e;
+  }
+
+  const giftWrap = !!gift_wrap;
+  const giftFee = giftWrap ? GIFT_WRAP_FEE : 0;
+  const deliveryFee = await computeDeliveryFee({
+    type: deliveryType,
+    country: customerClean.country,
+    postal_code: customerClean.postal_code,
+    address: customerClean.address,
+    city: customerClean.city,
+    items: orderItems,
+    relay_point: relayRaw,
+    productsTotal,
+  });
+  customerClean.country = 'France';
+
+  const total = Math.max(0, Math.round((productsTotal + deliveryFee + giftFee - promoResult.discount) * 100) / 100);
+  const relayPoint = deliveryType === 'relay' && typeof relayRaw === 'string' ? relayRaw.trim() : null;
+
+  return {
+    customerClean,
+    deliveryType,
+    deliveryFee,
+    relayPoint,
+    orderItems,
+    productsTotal,
+    promoResult,
+    giftWrap,
+    giftFee,
+    giftMessage,
+    total,
+  };
+}
+
+function sendPrepareError(res, e) {
+  const status = e.statusCode && e.statusCode >= 400 && e.statusCode < 500 ? e.statusCode : 400;
+  return res.status(status).json({ error: e.message || 'Requête invalide' });
 }
 
 // Stripe — initialisé uniquement si la clé est disponible
@@ -191,37 +282,25 @@ async function paypalRequest(method, path, body, token) {
 
 // POST /api/orders/checkout — créer une session Stripe Checkout
 router.post('/checkout', asyncRoute(async (req, res) => {
-  const { items, customer, delivery, gift_wrap, gift_message, promo_code, success_url, cancel_url } = req.body;
-  if (!items || items.length === 0) return res.status(400).json({ error: 'Panier vide' });
+  const { success_url, cancel_url } = req.body || {};
+  let prepared;
   try {
-    validateCustomer(customer);
+    prepared = await prepareCheckout(req.body);
   } catch (e) {
-    return res.status(400).json({ error: e.message });
+    return sendPrepareError(res, e);
   }
 
-  // Livraison
-  const deliveryType  = delivery?.type  || 'home';
-  const deliveryFee   = typeof delivery?.fee === 'number' ? delivery.fee : 0;
-  const relayPoint    = delivery?.relay_point || null;
+  // delivery.fee envoyé par le client est ignoré : deliveryFee vient du serveur.
+  const {
+    customerClean, deliveryType, deliveryFee, relayPoint, orderItems,
+    promoResult, giftWrap, giftFee, giftMessage, total,
+  } = prepared;
 
-  // Valider les produits (+ variantes choisies) et calculer le total
-  let orderItems, productsTotal;
-  try {
-    ({ resolved: orderItems, productsTotal } = resolveOrderItems(items));
-  } catch (e) {
-    return res.status(400).json({ error: e.message });
-  }
-
-  // Emballage cadeau — frais fixe défini côté serveur, jamais celui envoyé par le client
-  const giftWrap = !!gift_wrap;
-  const giftFee = giftWrap ? GIFT_WRAP_FEE : 0;
-
-  // Code promo — revalidé et recalculé côté serveur (jamais le montant envoyé par le client)
-  let promoResult;
-  try {
-    promoResult = validatePromoCode(promo_code, productsTotal);
-  } catch (e) {
-    return res.status(400).json({ error: e.message });
+  // Sans clé Stripe : en production, refus net (aucune commande). Hors
+  // production, une commande pending peut être créée mais jamais payée,
+  // et ni le stock ni le code promo ne sont consommés.
+  if (!stripe && isProduction()) {
+    return res.status(503).json({ error: CARD_UNAVAILABLE });
   }
 
   const lineItems = orderItems.map(oi => ({
@@ -263,38 +342,33 @@ router.post('/checkout', asyncRoute(async (req, res) => {
     });
   }
 
-  const total = Math.max(0, productsTotal + deliveryFee + giftFee - promoResult.discount);
-
-  // Créer la commande en base (status: pending)
-  const orderData = JSON.stringify(orderItems);
+  // Créer la commande en base (status: pending — le paiement réel confirmera)
+  const orderData = JSON.stringify(itemsForStorage(orderItems));
 
   const orderResult = db.prepare(`
     INSERT INTO orders (user_id, email, first_name, last_name, address, city, postal_code, country, total, items, notes, delivery_type, delivery_fee, relay_point, gift_wrap, gift_message, gift_wrap_fee, promo_code, promo_discount)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    customer.user_id || null,
-    customer.email, customer.first_name, customer.last_name,
-    customer.address, customer.city, customer.postal_code, customer.country || 'France',
-    total, orderData, customer.notes || '',
+    customerClean.user_id,
+    customerClean.email, customerClean.first_name, customerClean.last_name,
+    customerClean.address, customerClean.city, customerClean.postal_code, customerClean.country,
+    total, orderData, customerClean.notes,
     deliveryType, deliveryFee, relayPoint,
-    giftWrap ? 1 : 0, gift_message || null, giftFee,
+    giftWrap ? 1 : 0, giftMessage || null, giftFee,
     promoResult.promo ? promoResult.promo.code : null, promoResult.discount
   );
 
   const orderId = orderResult.lastInsertRowid;
 
-  // Mode démo (sans Stripe)
+  // Mode démo hors production : ne jamais marquer payé, ne jamais décrémenter
+  // le stock, ne jamais consommer le code promo.
   if (!stripe) {
-    db.prepare('UPDATE orders SET status = ? WHERE id = ?').run('paid', orderId);
-    const oversold = decrementStockForItems(orderItems);
-    incrementPromoUsage(promoResult.promo?.code);
-    const demoOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-    if (demoOrder) {
-      sendNewOrderNotification({ ...demoOrder, items: JSON.parse(demoOrder.items || '[]') }).catch(console.error);
-      sendOrderStatusEmail({ ...demoOrder, items: JSON.parse(demoOrder.items || '[]') }).catch(console.error);
-      alertIfOversold(demoOrder, oversold);
-    }
-    return res.json({ demo: true, order_id: orderId, message: 'Commande enregistrée (mode démo)' });
+    return res.json({
+      demo: true,
+      paid: false,
+      order_id: orderId,
+      message: 'Paiement non configuré : commande enregistrée en attente, aucun encaissement.',
+    });
   }
 
   // Avec Stripe : envoyer notification boutique dès la création (statut pending)
@@ -324,7 +398,7 @@ router.post('/checkout', asyncRoute(async (req, res) => {
       ...(discounts ? { discounts } : {}),
       success_url: success_url || `${process.env.BASE_URL || 'http://localhost:3000'}/commande-confirmee.html?order=${orderId}`,
       cancel_url: cancel_url || `${process.env.BASE_URL || 'http://localhost:3000'}/panier.html`,
-      customer_email: customer.email,
+      customer_email: customerClean.email,
       metadata: { order_id: String(orderId) },
     });
     db.prepare('UPDATE orders SET stripe_session_id = ? WHERE id = ?').run(session.id, orderId);
@@ -559,65 +633,50 @@ router.get('/paypal/config', (req, res) => {
 
 // ─── PayPal : créer une commande ───────────────────────────────
 router.post('/paypal/create', asyncRoute(async (req, res) => {
-  const { items, customer, delivery, gift_wrap, gift_message, promo_code } = req.body;
-  if (!items || items.length === 0) return res.status(400).json({ error: 'Panier vide' });
+  let prepared;
   try {
-    validateCustomer(customer);
+    prepared = await prepareCheckout(req.body);
   } catch (e) {
-    return res.status(400).json({ error: e.message });
+    return sendPrepareError(res, e);
   }
 
-  const deliveryType = delivery?.type || 'home';
-  const deliveryFee  = typeof delivery?.fee === 'number' ? delivery.fee : 0;
-  const relayPoint   = delivery?.relay_point || null;
+  const {
+    customerClean, deliveryType, deliveryFee, relayPoint, orderItems,
+    promoResult, giftWrap, giftFee, giftMessage, total,
+  } = prepared;
 
-  // Valider les produits (+ variantes choisies)
-  let orderItems, productsTotal;
-  try {
-    ({ resolved: orderItems, productsTotal } = resolveOrderItems(items));
-  } catch (e) {
-    return res.status(400).json({ error: e.message });
+  if (!paypalCredentialsPresent() && isProduction()) {
+    return res.status(503).json({ error: PAYPAL_UNAVAILABLE });
   }
 
-  const giftWrap = !!gift_wrap;
-  const giftFee = giftWrap ? GIFT_WRAP_FEE : 0;
-
-  let promoResult;
-  try {
-    promoResult = validatePromoCode(promo_code, productsTotal);
-  } catch (e) {
-    return res.status(400).json({ error: e.message });
-  }
-
-  const total = Math.max(0, productsTotal + deliveryFee + giftFee - promoResult.discount);
-
-  // Créer la commande en base
-  const orderData = JSON.stringify(orderItems);
+  const orderData = JSON.stringify(itemsForStorage(orderItems));
   const result = db.prepare(`
     INSERT INTO orders (user_id, email, first_name, last_name, address, city, postal_code, country, total, items, notes, delivery_type, delivery_fee, relay_point, gift_wrap, gift_message, gift_wrap_fee, promo_code, promo_discount)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    customer.user_id || null, customer.email, customer.first_name, customer.last_name,
-    customer.address, customer.city, customer.postal_code, customer.country || 'France',
-    total, orderData, customer.notes || '', deliveryType, deliveryFee, relayPoint,
-    giftWrap ? 1 : 0, gift_message || null, giftFee,
+    customerClean.user_id, customerClean.email, customerClean.first_name, customerClean.last_name,
+    customerClean.address, customerClean.city, customerClean.postal_code, customerClean.country,
+    total, orderData, customerClean.notes, deliveryType, deliveryFee, relayPoint,
+    giftWrap ? 1 : 0, giftMessage || null, giftFee,
     promoResult.promo ? promoResult.promo.code : null, promoResult.discount
   );
   const orderId = result.lastInsertRowid;
 
-  // Notification boutique immédiate
-  const newOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-  sendNewOrderNotification({ ...newOrder, items: orderItems }).catch(console.error);
+  if (!paypalCredentialsPresent()) {
+    return res.json({
+      demo: true,
+      paid: false,
+      order_id: orderId,
+      message: 'PayPal non configuré : commande enregistrée en attente, aucun encaissement.',
+    });
+  }
 
-  // Créer l'ordre PayPal
+  const newOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  sendNewOrderNotification({ ...newOrder, items: itemsForStorage(orderItems) }).catch(console.error);
+
   const token = await getPayPalToken();
   if (!token) {
-    // Mode démo sans PayPal
-    db.prepare('UPDATE orders SET status = ? WHERE id = ?').run('paid', orderId);
-    const oversoldDemo = decrementStockForItems(orderItems);
-    incrementPromoUsage(promoResult.promo?.code);
-    alertIfOversold(newOrder, oversoldDemo);
-    return res.json({ demo: true, order_id: orderId });
+    return res.status(503).json({ error: PAYPAL_UNAVAILABLE });
   }
 
   const { ok, data: ppOrder } = await paypalRequest('POST', '/v2/checkout/orders', {
@@ -661,7 +720,7 @@ router.post('/paypal/capture', asyncRoute(async (req, res) => {
   }
 
   const token = await getPayPalToken();
-  if (!token) return res.status(500).json({ error: 'PayPal non configuré' });
+  if (!token) return res.status(503).json({ error: PAYPAL_UNAVAILABLE });
 
   const { ok, data: capture } = await paypalRequest('POST', `/v2/checkout/orders/${paypal_order_id}/capture`, {}, token);
   if (!ok || capture.status !== 'COMPLETED') {

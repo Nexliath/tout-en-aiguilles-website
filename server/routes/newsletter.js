@@ -10,7 +10,8 @@ const { processAndSaveImage } = require('../utils/imageProcess');
 const { asyncRoute } = require('../middleware/asyncRoute');
 const router = express.Router();
 const BASE = () => process.env.BASE_URL || 'https://tout-en-aiguilles.com';
-const JWT_SECRET = process.env.JWT_SECRET || 'toutenaiguilles_secret_dev_key_2024';
+const { getJwtSecret } = require('../utils/secrets');
+const JWT_SECRET = getJwtSecret();
 
 // Jeton de désabonnement dérivé de l'email — évite qu'une simple image
 // cachée (<img src=".../unsubscribe?email=victime@...">) sur un site tiers
