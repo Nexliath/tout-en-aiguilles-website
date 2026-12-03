@@ -1,7 +1,5 @@
 const express = require('express');
 const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
 const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const db = require('../db/database');
@@ -18,7 +16,7 @@ function clampPagination(limitRaw, offsetRaw, { defaultLimit = 50, maxLimit = 20
 }
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { logActivity } = require('../utils/activityLog');
-const { processAndSaveImage } = require('../utils/imageProcess');
+const { saveUploadedImage, deleteImage } = require('../utils/imageUpload');
 const { asyncRoute } = require('../middleware/asyncRoute');
 
 // Limite uniquement la soumission d'avis par les clients (spam) —
@@ -33,20 +31,23 @@ const submitReviewLimiter = rateLimit({
 });
 
 // ─── Config upload photos d'avis ────────────────────────────
-// En mémoire : redimensionnées et compressées (sharp) avant écriture sur
-// disque, voir saveReviewPhoto().
-const REVIEWS_IMG_DIR = path.join(__dirname, '../../client/assets/images/reviews');
+// En mémoire : sharp valide le format réel, puis Cloudinary ou volume
+// persistant (jamais client/assets/images).
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 8 * 1024 * 1024 }, // 8 MB par photo (le client compresse déjà, sharp comprime encore côté serveur)
   fileFilter: (req, file, cb) => {
-    if (!file.mimetype.startsWith('image/')) return cb(new Error('Seules les images sont autorisées'));
+    if (!file.mimetype.startsWith('image/')) {
+      const err = new Error('Seules les images sont autorisées');
+      err.status = 400;
+      return cb(err);
+    }
     cb(null, true);
   }
 });
 async function saveReviewPhoto(file) {
-  const name = await processAndSaveImage(file.buffer, REVIEWS_IMG_DIR, `review_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, { maxWidth: 1200, maxHeight: 1200 });
-  return `/assets/images/reviews/${name}`;
+  const base = `review_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return saveUploadedImage(file, 'reviews', base, { maxWidth: 1200, maxHeight: 1200 });
 }
 
 // ─── GET /api/reviews?product_id=X ──────────────────────────
@@ -209,21 +210,21 @@ router.put('/:id/reply', requireAdmin, (req, res) => {
 });
 
 // ─── DELETE /api/reviews/:id ────────────────────────────────
-router.delete('/:id', requireAdmin, (req, res) => {
+router.delete('/:id', requireAdmin, asyncRoute(async (req, res) => {
   const { id } = req.params;
   const review = db.prepare('SELECT id FROM reviews WHERE id = ?').get(id);
   if (!review) return res.status(404).json({ error: 'Avis introuvable' });
 
-  // Supprimer les fichiers photos du disque
+  // Supprime la photo si elle est à nous (Cloudinary, /uploads, ancien
+  // fichier review_*). Les URLs externes (Etsy, etc.) sont laissées intactes.
   const photos = db.prepare('SELECT photo_url FROM review_photos WHERE review_id = ?').all(id);
   for (const p of photos) {
-    const filePath = path.join(__dirname, '../../client', p.photo_url);
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    await deleteImage(p.photo_url);
   }
 
   db.prepare('DELETE FROM reviews WHERE id = ?').run(id);
   logActivity(req.user, 'Avis supprimé', `#${id}`);
   res.json({ message: 'Avis supprimé' });
-});
+}));
 
 module.exports = router;

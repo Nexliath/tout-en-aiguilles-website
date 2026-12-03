@@ -459,7 +459,8 @@ async function loadProduct() {
     // Repli sur le logo du site si le produit n'a aucune photo — sans ça,
     // un partage sur les réseaux sociaux d'un produit sans image affichait
     // une carte cassée (content="" sur og:image/twitter:image).
-    const img = product.images?.[0] ? `${BASE}${product.images[0]}` : `${BASE}/assets/images/favicon.svg`;
+    const rawImg = product.images?.[0] || '';
+    const img = /^https?:\/\//i.test(rawImg) ? rawImg : (rawImg ? `${BASE}${rawImg.startsWith('/') ? rawImg : `/${rawImg}`}` : `${BASE}/assets/images/favicon.svg`);
 
     // Meta description
     let metaDesc = document.querySelector('meta[name="description"]');

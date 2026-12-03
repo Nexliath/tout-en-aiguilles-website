@@ -9,8 +9,18 @@ const cookieParser = require('cookie-parser');
 const rateLimit = require('express-rate-limit');
 const jwt = require('jsonwebtoken');
 const multer = require('multer');
-const { processAndSaveImage } = require('./utils/imageProcess');
+const { saveUploadedImage, resolveUploadsRoot, toPublicUrl } = require('./utils/imageUpload');
 const { asyncRoute } = require('./middleware/asyncRoute');
+const { errorHandler } = require('./middleware/errorHandler');
+const { databaseHealth } = require('./utils/health');
+
+// Une promesse rejetée hors d'une route (timer, e-mail, Cloudinary) ne doit
+// ni tuer le process en silence, ni écrire l'objet brut (qui peut porter
+// des données de requête) dans les logs.
+process.on('unhandledRejection', (reason) => {
+  const message = reason instanceof Error ? reason.message : 'rejet de promesse sans Error';
+  console.error('[unhandledRejection]', message);
+});
 
 const { assertProductionSecrets, getJwtSecret, getAdminPath, isProduction } = require('./utils/secrets');
 
@@ -226,7 +236,7 @@ app.get('/produit.html', (req, res, next) => {
     const title = product.meta_title?.trim() || `${product.name} — Création crochet faite main | Tout en Aiguilles`;
     const description = product.meta_description?.trim()
       || (product.description ? product.description.slice(0, 160).replace(/\n/g, ' ') : `${product.name} — création artisanale crochet faite main par Tout en Aiguilles.`);
-    const image = images[0] ? `${BASE}${images[0]}` : `${BASE}/assets/images/favicon.svg`;
+    const image = images[0] ? toPublicUrl(images[0], BASE) : `${BASE}/assets/images/favicon.svg`;
     const pageUrl = `${BASE}/produit.html?slug=${product.slug}`;
 
     const t = escapeHtmlAttr(title);
@@ -260,6 +270,18 @@ app.get('/produit.html', (req, res, next) => {
 // Servi depuis client/admin/, accessible uniquement via /${ADMIN_PATH}/
 // Protection réelle : formulaire de garde + APIs requireAdmin + rate limiting
 app.use(`/${ADMIN_PATH}`, express.static(path.join(__dirname, '../client/admin'), { setHeaders: staticCacheHeaders }));
+
+// ─── Uploads persistants ─────────────────────────────────────
+// Distinct de client/assets/images (images statiques du thème, éphémères
+// sur Railway). Cloudinary sert ses propres URLs ; ce montage ne sert que
+// le repli disque (/uploads/...).
+const uploadsRoot = resolveUploadsRoot();
+fs.mkdirSync(uploadsRoot, { recursive: true });
+app.use('/uploads', express.static(uploadsRoot, {
+  dotfiles: 'deny',
+  index: false,
+  setHeaders: staticCacheHeaders,
+}));
 
 // ─── Fichiers statiques publics ──────────────────────────────
 app.use(express.static(path.join(__dirname, '../client'), { setHeaders: staticCacheHeaders }));
@@ -304,14 +326,18 @@ app.post('/api/contact', contactLimiter, async (req, res) => {
 });
 
 // ─── Formulaire de commande personnalisée ────────────────────
-// En mémoire : la photo d'inspiration est redimensionnée/compressée (sharp)
-// avant écriture sur disque, comme pour les avis clients (voir reviews.js).
-const CUSTOM_ORDER_IMG_DIR = path.join(__dirname, '../client/assets/images/custom-orders');
+// En mémoire : la photo d'inspiration est validée par sharp puis envoyée
+// sur Cloudinary, ou sur le volume persistant si Cloudinary n'est pas
+// configuré. Jamais dans client/assets/images.
 const customOrderUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 8 * 1024 * 1024 }, // 8 MB
   fileFilter: (req, file, cb) => {
-    if (!file.mimetype.startsWith('image/')) return cb(new Error('Seules les images sont autorisées'));
+    if (!file.mimetype.startsWith('image/')) {
+      const err = new Error('Seules les images sont autorisées');
+      err.status = 400;
+      return cb(err);
+    }
     cb(null, true);
   }
 });
@@ -327,8 +353,8 @@ app.post('/api/contact/custom-order', contactLimiter, customOrderUpload.single('
 
   let photoUrl = null;
   if (req.file) {
-    const filename = await processAndSaveImage(req.file.buffer, CUSTOM_ORDER_IMG_DIR, `custom_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, { maxWidth: 1600, maxHeight: 1600 });
-    photoUrl = `/assets/images/custom-orders/${filename}`;
+    const base = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    photoUrl = await saveUploadedImage(req.file, 'custom-orders', base, { maxWidth: 1600, maxHeight: 1600 });
   }
 
   const { sendCustomOrderEmail } = require('./utils/email');
@@ -468,8 +494,11 @@ app.get('/api/admin-path', (req, res) => {
 });
 
 // ─── Health check (minimal — ne pas exposer les données sensibles) ──────────
+// SELECT 1 réel : 200 seulement si SQLite répond, 503 sinon.
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', version: '1.0.0' });
+  const db = require('./db/database');
+  const result = databaseHealth(db);
+  res.status(result.httpStatus).json(result.body);
 });
 
 // ─── 404 ──────────────────────────────────────────────────────
@@ -520,6 +549,8 @@ app.use((req, res) => {
   res.status(404).send(NOT_FOUND_HTML);
 });
 
+app.use(errorHandler);
+
 // ─── Demandes d'avis automatiques (J+8, 10h heure de Paris) ────
 async function sendPendingReviewReminders() {
   // Vérifier que l'heure locale de Paris est entre 10h et 11h
@@ -553,9 +584,6 @@ async function sendPendingReviewReminders() {
     console.error('Erreur review reminders:', e.message);
   }
 }
-
-// Vérification toutes les heures
-setInterval(sendPendingReviewReminders, 60 * 60 * 1000);
 
 async function checkAbandonedCarts() {
   try {
@@ -593,6 +621,7 @@ async function checkStockAlerts() {
 }
 
 // ─── Démarrage ──────────────────────────────────────────────
+function start() {
 app.listen(PORT, async () => {
   const db = require('./db/database');
   const admins = db.prepare("SELECT COUNT(*) as n FROM users WHERE role = 'admin'").get().n;
@@ -637,9 +666,15 @@ app.listen(PORT, async () => {
     const { seedFakeReviews } = require('./db/seedFakeReviews');
     seedFakeReviews(db);
   }
+  setInterval(sendPendingReviewReminders, 60 * 60 * 1000);
   setInterval(checkAbandonedCarts, 60 * 60 * 1000);
   setInterval(checkStockAlerts, 60 * 60 * 1000);
 });
+}
+
+if (require.main === module) start();
+
+module.exports = app;
 
 function slugify(str) {
   return str.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'')

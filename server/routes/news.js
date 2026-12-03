@@ -1,22 +1,19 @@
 const express = require('express');
 const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
 const db = require('../db/database');
 const { requireAdmin } = require('../middleware/auth');
 const { logActivity } = require('../utils/activityLog');
-const { processAndSaveImage } = require('../utils/imageProcess');
+const { saveUploadedImage } = require('../utils/imageUpload');
 const { asyncRoute } = require('../middleware/asyncRoute');
 
 const router = express.Router();
 
-// Config upload images d'articles — en mémoire : redimensionnées et
-// compressées (sharp) avant écriture sur disque, voir saveNewsImage().
-const NEWS_IMG_DIR = path.join(__dirname, '../../client/assets/images/news');
+// Config upload images d'articles — en mémoire : sharp, puis Cloudinary ou
+// volume persistant (jamais client/assets/images).
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 } });
 async function saveNewsImage(file) {
-  const name = await processAndSaveImage(file.buffer, NEWS_IMG_DIR, `news_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-  return `/assets/images/news/${name}`;
+  const base = `news_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  return saveUploadedImage(file, 'news', base);
 }
 
 function slugify(str) {

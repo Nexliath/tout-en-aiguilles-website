@@ -6,7 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Produits — Admin Tout en Aiguilles</title>
   <link rel="stylesheet" href="/assets/css/style.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+  <script src="/assets/js/admin-xlsx.js"></script>
 </head>
 <body>
 <div id="admin-guard" style="display:none;position:fixed;inset:0;background:var(--cream);z-index:9999;align-items:center;justify-content:center">
@@ -40,12 +41,12 @@
     <!-- ── Import Excel panel ── -->
     <div id="import-panel" style="display:none" class="admin-panel mb-lg">
       <div class="admin-panel-title">📥 Importer des produits depuis Excel</div>
-      <p style="font-size:.875rem;margin-bottom:16px">Téléchargez un fichier <strong>.xlsx</strong> ou <strong>.xls</strong> avec les colonnes : <code>Nom</code>, <code>Prix</code>, <code>Stock</code>, <code>Catégorie</code>, <code>Description</code>, <code>Tags</code>, <code>Mis en avant</code> (oui/non).</p>
+      <p style="font-size:.875rem;margin-bottom:16px">Téléchargez un fichier <strong>.xlsx</strong> avec les colonnes : <code>Nom</code>, <code>Prix</code>, <code>Stock</code>, <code>Catégorie</code>, <code>Description</code>, <code>Tags</code>, <code>Mis en avant</code> (oui/non). L'ancien format .xls n'est plus accepté.</p>
       <div class="import-zone" id="drop-zone" ondragover="event.preventDefault();this.classList.add('dragover')" ondragleave="this.classList.remove('dragover')" ondrop="handleDrop(event)">
         <div class="import-icon">📊</div>
         <p style="font-weight:700;margin-bottom:4px">Glissez votre fichier Excel ici</p>
         <p style="font-size:.8rem;color:var(--text-light);margin-bottom:16px">ou cliquez pour sélectionner</p>
-        <input type="file" id="xls-input" accept=".xlsx,.xls" style="display:none" onchange="importXLS(this.files[0])">
+        <input type="file" id="xls-input" accept=".xlsx" style="display:none" onchange="importXLS(this.files[0])">
         <button class="btn btn-secondary btn-sm" onclick="document.getElementById('xls-input').click()">Parcourir…</button>
       </div>
       <div id="import-result" style="display:none;margin-top:16px;padding:16px;border-radius:var(--radius);background:var(--sage-pale)"></div>
@@ -472,7 +473,7 @@ async function bulkDelete() {
 }
 
 // ── Export Excel ────────────────────────────────────────────
-function exportXLS() {
+async function exportXLS() {
   if (!allProducts.length) { Toast.show('Aucun produit à exporter', 'info'); return; }
   const rows = allProducts.map(p => ({
     'ID': p.id, 'Nom': p.name, 'Catégorie': p.category_name || '',
@@ -481,12 +482,21 @@ function exportXLS() {
     'Mis en avant': p.is_featured ? 'Oui' : 'Non',
     'Description': p.description || '',
   }));
-  const ws = XLSX.utils.json_to_sheet(rows);
-  ws['!cols'] = [{wch:6},{wch:28},{wch:16},{wch:10},{wch:8},{wch:10},{wch:12},{wch:40}];
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Produits');
-  XLSX.writeFile(wb, `produits_${new Date().toISOString().split('T')[0]}.xlsx`);
-  Toast.show(`📤 ${allProducts.length} produit(s) exporté(s)`, 'success');
+  try {
+    await downloadXlsx(`produits_${new Date().toISOString().split('T')[0]}.xlsx`, 'Produits', [
+      { header: 'ID', key: 'ID', width: 6 },
+      { header: 'Nom', key: 'Nom', width: 28 },
+      { header: 'Catégorie', key: 'Catégorie', width: 16 },
+      { header: 'Prix (€)', key: 'Prix (€)', width: 10 },
+      { header: 'Stock', key: 'Stock', width: 8 },
+      { header: 'Statut', key: 'Statut', width: 10 },
+      { header: 'Mis en avant', key: 'Mis en avant', width: 12 },
+      { header: 'Description', key: 'Description', width: 40 },
+    ], rows);
+    Toast.show(`📤 ${allProducts.length} produit(s) exporté(s)`, 'success');
+  } catch (e) {
+    Toast.show('Export Excel impossible', 'error');
+  }
 }
 
 function showForm(title = 'Ajouter un produit') {

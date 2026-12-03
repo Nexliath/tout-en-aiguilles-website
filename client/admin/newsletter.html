@@ -6,7 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Newsletter — Admin Tout en Aiguilles</title>
   <link rel="stylesheet" href="/assets/css/style.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+  <script src="/assets/js/admin-xlsx.js"></script>
 </head>
 <body>
 <div id="admin-guard" style="display:none;position:fixed;inset:0;background:var(--cream);z-index:9999;align-items:center;justify-content:center">
@@ -107,6 +108,13 @@
 <script>
 let allSubs = [];
 
+function absoluteMediaUrl(url) {
+  if (!url) return '';
+  if (/^https?:\/\//i.test(url)) return url;
+  if (url.startsWith('/')) return location.origin + url;
+  return location.origin + '/' + url;
+}
+
 window.ADMIN_ON_READY = function() { loadSubscribers(); loadCampaigns(); loadArticlesForImport(); };
 
 async function loadSubscribers() {
@@ -159,7 +167,7 @@ function importFromArticle() {
   document.getElementById('nl-subject').value = a.title;
   const url = `${location.origin}/actualites.html?slug=${a.slug}`;
   const coverHtml = a.cover_image
-    ? `<img src="${location.origin}${a.cover_image}" alt="" style="max-width:100%;border-radius:8px;display:block;margin:0 0 16px">`
+    ? `<img src="${absoluteMediaUrl(a.cover_image)}" alt="" style="max-width:100%;border-radius:8px;display:block;margin:0 0 16px">`
     : '';
   const html = `${coverHtml}<h2 style="font-family:Georgia,serif;color:#a8617a;margin:0 0 12px">${a.title}</h2>` +
     `<p>${a.excerpt || ''}</p>` +
@@ -177,7 +185,7 @@ async function insertNlImage(input) {
   try {
     const res = await apiFetchForm('/newsletter/upload-image', fd, 'POST');
     const textarea = document.getElementById('nl-content');
-    const url = `${location.origin}${res.url}`;
+    const url = absoluteMediaUrl(res.url);
     const tag = `<img src="${url}" alt="" style="max-width:100%;border-radius:8px;display:block;margin:16px 0">`;
     const pos = textarea.selectionStart || textarea.value.length;
     textarea.value = textarea.value.slice(0, pos) + tag + textarea.value.slice(pos);
@@ -254,7 +262,7 @@ async function sendNewsletter() {
   btn.disabled = false; btn.textContent = '📧 Envoyer à tous les subscribers';
 }
 
-function exportSubscribers() {
+async function exportSubscribers() {
   if (!allSubs.length) { Toast.show('Aucun subscriber à exporter', 'info'); return; }
   const rows = allSubs.map(s => ({
     'Email': s.email, 'Prénom': s.first_name || '',
@@ -262,11 +270,19 @@ function exportSubscribers() {
     'Confirmé': s.confirmed ? 'Oui' : 'Non',
     'Date inscription': new Date(s.subscribed_at).toLocaleDateString('fr-FR'),
   }));
-  const ws = XLSX.utils.json_to_sheet(rows);
-  ws['!cols'] = [{wch:30},{wch:16},{wch:12},{wch:8},{wch:10},{wch:18}];
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Subscribers');
-  XLSX.writeFile(wb, `newsletter_subscribers_${new Date().toISOString().split('T')[0]}.xlsx`);
+  try {
+    await downloadXlsx(`newsletter_subscribers_${new Date().toISOString().split('T')[0]}.xlsx`, 'Subscribers', [
+      { header: 'Email', key: 'Email', width: 30 },
+      { header: 'Prénom', key: 'Prénom', width: 16 },
+      { header: 'Source', key: 'Source', width: 12 },
+      { header: 'Actif', key: 'Actif', width: 8 },
+      { header: 'Confirmé', key: 'Confirmé', width: 10 },
+      { header: 'Date inscription', key: 'Date inscription', width: 18 },
+    ], rows);
+  } catch (e) {
+    Toast.show('Export Excel impossible', 'error');
+    return;
+  }
   Toast.show(`📥 ${allSubs.length} subscriber(s) exporté(s)`, 'success');
 }
 </script>

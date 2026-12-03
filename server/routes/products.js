@@ -1,12 +1,10 @@
 const express = require('express');
 const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
-const XLSX = require('xlsx');
 const db = require('../db/database');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { logActivity } = require('../utils/activityLog');
-const { processAndSaveImage } = require('../utils/imageProcess');
+const { saveUploadedImage } = require('../utils/imageUpload');
+const { parseFirstSheetRows } = require('../utils/spreadsheet');
 const { asyncRoute } = require('../middleware/asyncRoute');
 
 const router = express.Router();
@@ -23,13 +21,12 @@ function clampPagination(limitRaw, offsetRaw, { defaultLimit = 50, maxLimit = 20
   return { limit, offset };
 }
 
-// Config upload images — en mémoire : les fichiers sont redimensionnés et
-// compressés (via sharp) avant d'être écrits sur disque, voir processAndSaveImage.
-const PRODUCTS_IMG_DIR = path.join(__dirname, '../../client/assets/images/products');
+// Config upload images — en mémoire : sharp valide le format réel, puis
+// Cloudinary ou le volume persistant (jamais client/assets/images).
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 } });
 async function saveProductImage(file, prefix = 'product') {
-  const name = await processAndSaveImage(file.buffer, PRODUCTS_IMG_DIR, `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-  return `/assets/images/products/${name}`;
+  const base = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  return saveUploadedImage(file, 'products', base);
 }
 
 // Helper: slugify
@@ -407,15 +404,15 @@ router.delete('/:id', requireAdmin, (req, res) => {
   res.json({ success: true });
 });
 
-// POST /api/products/import/xls — import Excel
-router.post('/import/xls', requireAdmin, multer({ storage: multer.memoryStorage() }).single('file'), (req, res) => {
+// POST /api/products/import/xls — import Excel (.xlsx uniquement)
+router.post('/import/xls', requireAdmin, multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024 },
+}).single('file'), asyncRoute(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Fichier Excel requis' });
-  try {
-    const workbook = XLSX.read(req.file.buffer, { type: 'buffer' });
-    const sheet = workbook.Sheets[workbook.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json(sheet);
+  const rows = await parseFirstSheetRows(req.file.buffer);
 
-    let imported = 0, errors = [];
+  let imported = 0, errors = [];
     const insertProd = db.prepare(`
       INSERT INTO products (name, slug, description, price, stock, category_id, images, tags, is_featured, is_active)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -448,10 +445,7 @@ router.post('/import/xls', requireAdmin, multer({ storage: multer.memoryStorage(
     });
     upsertMany(rows);
     res.json({ imported, errors });
-  } catch (e) {
-    res.status(500).json({ error: `Erreur lecture Excel : ${e.message}` });
-  }
-});
+}));
 
 router.post('/stock-alert', (req, res) => {
   const { product_id, email } = req.body;
