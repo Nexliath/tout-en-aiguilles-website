@@ -393,11 +393,17 @@ p  { color: var(--text-light); }
 .hero-actions { display: flex; gap: 12px; flex-wrap: wrap; }
 /* Deux boutons côte à côte : ils passent à la ligne dès que la colonne est trop étroite. */
 .about-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-/* Hero 2 colonnes */
+/* Hero 2 colonnes.
+   width: 100% : .hero est un flex en ligne (align-items: center), comme
+   .site-header. Sans largeur définie, ce conteneur se cale sur son contenu.
+   La colonne texte (flex: 1, base 0 %) n'y contribue presque pas, les photos
+   gardent 500 px (340 px sous 1024 px), et le texte tombe à ~100 px.
+   Même parade que .header-inner. */
 .hero-container {
   display: flex;
   align-items: center;
   gap: 48px;
+  width: 100%;
   min-height: calc(90vh - var(--header-h));
   padding-top: 60px;
   padding-bottom: 60px;
